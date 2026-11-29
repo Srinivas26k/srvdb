@@ -25,5 +25,8 @@ updates:
 
   - package-ecosystem: pip
     directory: /
+    # Keep version floors low (Python 3.9 support): only raise one when the
+    # current range cannot accept the new release.
+    versioning-strategy: increase-if-necessary
     schedule:
       interval: weekly
