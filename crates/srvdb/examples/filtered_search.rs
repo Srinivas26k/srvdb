@@ -1,108 +1,89 @@
-//! Filtered search example: create a database, add vectors, and search with metadata filtering
+//! Filtered search example: add vectors with metadata, then search only
+//! the records whose metadata matches a filter.
+//!
+//! Run with `cargo run -p srvdb --example filtered_search`.
 
 use anyhow::Result;
 use srvdb::types::DatabaseConfig;
-use srvdb::{SrvDB, Vector, VectorEngine};
+use srvdb::{Filter, SrvDB, Vector, VectorEngine};
+
+/// Smallest dimension SrvDB accepts
+const DIM: usize = 128;
+
+/// Pads four readable values with zeros up to `DIM`
+fn vector(head: [f32; 4]) -> Vector {
+    let mut values = vec![0.0; DIM];
+    values[..4].copy_from_slice(&head);
+    Vector::new(values)
+}
+
+fn print_results(results: &[srvdb::SearchResult]) {
+    for (i, r) in results.iter().enumerate() {
+        let meta = r.metadata.as_deref().unwrap_or("none");
+        println!("  {}. id {} | score {:.4} | {}", i + 1, r.id, r.score, meta);
+    }
+}
 
 fn main() -> Result<()> {
-    println!("SrvDB {} filtered search example\n", env!("CARGO_PKG_VERSION"));
+    println!(
+        "SrvDB {} filtered search example\n",
+        env!("CARGO_PKG_VERSION")
+    );
 
-    // Initialize database configuration
-    // 1536 is common for OpenAI embeddings
-    let dimension = 1536;
-    let config = DatabaseConfig::new(dimension)?;
+    // A temporary directory, removed when the example ends
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("filtered_db");
+    let path = path.to_str().expect("temp path is UTF-8");
+    let mut db = SrvDB::new_with_config(path, DatabaseConfig::new(DIM)?)?;
 
-    println!("Initializing database at ./demo_filtered_db with {} dimensions...", dimension);
-
-    // Create database with explicit config
-    let mut db = SrvDB::new_with_config("./demo_filtered_db", config)?;
-    println!("✓ Database initialized\n");
-
-    // Create some example vectors
-    println!("Creating and adding vectors...");
-
-    // Vector wrapper is still required for the Rust API
-    let vec1 = Vector::new(vec![0.5; dimension]);
-    let vec2 = Vector::new(vec![-0.3; dimension]);
-    let vec3 = Vector::new(vec![0.8; dimension]);
-    let vec4 = Vector::new(vec![0.2; dimension]);
-    let vec5 = Vector::new(vec![-0.7; dimension]);
-
-    // Add vectors with metadata
-    let id1 = db.add(&vec1, r#"{"title": "Rust Programming", "category": "tech", "language": "rust"}"#)?;
-    let id2 = db.add(&vec2, r#"{"title": "Machine Learning", "category": "science", "language": "python"}"#)?;
-    let id3 = db.add(&vec3, r#"{"title": "Web Development", "category": "tech", "language": "javascript"}"#)?;
-    let id4 = db.add(&vec4, r#"{"title": "Data Analysis", "category": "science", "language": "python"}"#)?;
-    let id5 = db.add(&vec5, r#"{"title": "Database Design", "category": "tech", "language": "sql"}"#)?;
-
-    println!("✓ Added 5 vectors with IDs: {}, {}, {}, {}, {}\n", id1, id2, id3, id4, id5);
-
-    // Persist to ensure all data is searchable
+    // Only the first four values differ, to keep the example readable
+    let docs = [
+        (
+            [0.9, 0.1, 0.0, 0.0],
+            r#"{"title": "Rust Programming", "category": "tech", "year": 2021}"#,
+        ),
+        (
+            [0.1, 0.9, 0.0, 0.0],
+            r#"{"title": "Machine Learning", "category": "science", "year": 2023}"#,
+        ),
+        (
+            [0.8, 0.2, 0.1, 0.0],
+            r#"{"title": "Web Development", "category": "tech", "year": 2019}"#,
+        ),
+        (
+            [0.2, 0.8, 0.1, 0.0],
+            r#"{"title": "Data Analysis", "category": "science", "year": 2020}"#,
+        ),
+        (
+            [0.7, 0.0, 0.3, 0.0],
+            r#"{"title": "Database Design", "category": "tech", "year": 2024}"#,
+        ),
+    ];
+    for (values, meta) in docs {
+        db.add(&vector(values), meta)?;
+    }
     db.persist()?;
+    println!("Added {} documents\n", docs.len());
 
-    // Build an allow-list using ids_where with a filter condition
-    println!("Building allow-list for 'tech' category...");
-    let tech_ids = db.ids_where(r#"{"category": "tech"}"#)?;
-    println!("✓ Found {} tech documents: {:?}\n", tech_ids.len(), tech_ids);
+    let query = vector([0.85, 0.15, 0.05, 0.0]);
 
-    // Search for similar vectors only within the tech category
-    println!("Searching for vectors similar to vec1 within 'tech' category...");
-    let query = Vector::new(vec![0.51; dimension]); // Slightly different from vec1
-    let filtered_results = db.search_filtered(&query, 3, Some(&tech_ids))?;
+    println!("Top 3 with no filter:");
+    print_results(&db.search(&query, 3)?);
 
-    println!("✓ Found {} filtered results:\n", filtered_results.len());
-    for (i, result) in filtered_results.iter().enumerate() {
-        println!(
-            "  {}. ID: {} | Score: {:.4} | Metadata: {}",
-            i + 1,
-            result.id,
-            result.score,
-            result.metadata.as_ref().unwrap_or(&"None".to_string())
-        );
-    }
+    // Equality on one field
+    let science = Filter::from_json(r#"{"category": "science"}"#)?;
+    println!("\nTop 3 where category is \"science\":");
+    print_results(&db.search_where(&query, 3, &science)?);
 
-    // Build another allow-list for Python language documents
-    println!("\nBuilding allow-list for 'python' language...");
-    let python_ids = db.ids_where(r#"{"language": "python"}"#)?;
-    println!("✓ Found {} Python documents: {:?}\n", python_ids.len(), python_ids);
+    // Operators combine: tech documents from 2020 onwards
+    let recent_tech = Filter::from_json(r#"{"category": "tech", "year": {"$gte": 2020}}"#)?;
+    println!("\nTop 3 tech documents from 2020 onwards:");
+    print_results(&db.search_where(&query, 3, &recent_tech)?);
 
-    // Search for similar vectors only within Python documents
-    println!("Searching for vectors similar to vec2 within 'python' language...");
-    let query2 = Vector::new(vec![-0.31; dimension]); // Slightly different from vec2
-    let python_results = db.search_filtered(&query2, 3, Some(&python_ids))?;
-
-    println!("✓ Found {} filtered results:\n", python_results.len());
-    for (i, result) in python_results.iter().enumerate() {
-        println!(
-            "  {}. ID: {} | Score: {:.4} | Metadata: {}",
-            i + 1,
-            result.id,
-            result.score,
-            result.metadata.as_ref().unwrap_or(&"None".to_string())
-        );
-    }
-
-    // Demonstrate searching with an empty allow-list (should return no results)
-    println!("\nSearching with empty allow-list...");
-    let empty_ids = Vec::new();
-    let empty_results = db.search_filtered(&query, 3, Some(&empty_ids))?;
-    println!("✓ Found {} results (expected 0): {}\n", empty_results.len(), empty_results.len());
-
-    // Demonstrate searching without an allow-list (should search all documents)
-    println!("Searching without allow-list (all documents)...");
-    let all_results = db.search_filtered(&query, 3, None)?;
-    println!("✓ Found {} results in entire database:\n", all_results.len());
-    for (i, result) in all_results.iter().enumerate() {
-        println!(
-            "  {}. ID: {} | Score: {:.4} | Metadata: {}",
-            i + 1,
-            result.id,
-            result.score,
-            result.metadata.as_ref().unwrap_or(&"None".to_string())
-        );
-    }
-
-    println!("🎉 Filtered search demo completed!");
+    // A filter that matches nothing returns no results, not an error
+    let none = Filter::from_json(r#"{"category": "history"}"#)?;
+    let empty = db.search_where(&query, 3, &none)?;
+    println!("\nResults for category \"history\": {}", empty.len());
 
     Ok(())
 }
