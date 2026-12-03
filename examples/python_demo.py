@@ -6,7 +6,9 @@ Run after ``maturin develop`` (or ``pip install srvdb``)::
 """
 
 import json
+import os
 import random
+import tempfile
 
 import srvdb
 
@@ -20,9 +22,15 @@ def vec():
 def main():
     print(f"SrvDB {srvdb.__version__}")
 
+    # Work in a temporary directory, removed at the end, so the demo never
+    # touches a database you already have.
+    with tempfile.TemporaryDirectory() as tmp:
+        run(os.path.join(tmp, "demo_db"), os.path.join(tmp, "sq8_db"))
+
+
+def run(demo_path, sq8_path):
     # A new database; its settings are fixed here and recorded on disk.
-    # exist_ok=True reopens it if an earlier run left one with the same settings.
-    with srvdb.create("./python_demo_db", DIM, "hnsw", exist_ok=True, m=16) as db:
+    with srvdb.create(demo_path, DIM, "hnsw", m=16) as db:
         ids = ["doc1", "doc2", "doc3"]
         embeddings = [vec() for _ in ids]
         metadatas = [json.dumps({"title": f"Document {i}"}) for i in range(1, 4)]
@@ -33,19 +41,19 @@ def main():
         db.delete(["doc2"])
     # The with block saved and closed the database.
 
-    db = srvdb.open("./python_demo_db")  # settings are read from disk
+    db = srvdb.open(demo_path)  # settings are read from disk
     print(f"Reopened: {db.count()} vectors, ids {sorted(db.get_all_ids())}")
     db.close()
 
     # SQ8 stores one byte per value; train it on a sample you choose.
     sample = [vec() for _ in range(200)]
-    with srvdb.create("./python_sq8_db", DIM, "sq8", exist_ok=True, training=sample) as sq:
+    with srvdb.create(sq8_path, DIM, "sq8", training=sample) as sq:
         sq.upsert(["sq1"], [sample[0]], ['{"info": "quantized"}'])
         print(f"SQ8 database: {sq}")
 
-    srvdb.delete("./python_demo_db")
-    srvdb.delete("./python_sq8_db")
-    print("Deleted both databases.")
+    # srvdb.delete(path) removes a database directory you no longer need.
+    srvdb.delete(demo_path)
+    print("Deleted the demo database.")
 
 
 if __name__ == "__main__":
