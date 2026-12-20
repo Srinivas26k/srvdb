@@ -12,10 +12,10 @@
     "check:contrast": "node scripts/contrast.mjs"
   },
   "dependencies": {
-    "@astrojs/starlight": "^0.43.2",
-    "@fontsource/inter": "^5.3.0",
-    "@fontsource/jetbrains-mono": "^5.3.0",
-    "astro": "^7.4.13",
+    "@astrojs/starlight": "^0.43.3",
+    "@fontsource/inter": "^5.3.2",
+    "@fontsource/jetbrains-mono": "^5.3.1",
+    "astro": "^7.5.2",
     "sharp": "^0.35.3"
   }
 }
